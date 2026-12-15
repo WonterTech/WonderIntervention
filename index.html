@@ -41,8 +41,10 @@ input[type=checkbox]:checked::after{content:"✓";font:700 20px/1 Arial,sans-ser
 canvas{width:100%;height:120px;border:1px dashed var(--dot);background:#fff;touch-action:none;border-radius:3px}
 .sign button{margin-top:4px;font:14px Arial,sans-serif;background:none;border:0;color:var(--accent);text-decoration:underline;padding:6px 0}
 .bar{position:fixed;left:0;right:0;bottom:0;background:var(--bar);display:flex;gap:10px;padding:10px 12px calc(10px + env(safe-area-inset-bottom,0px));justify-content:center}
-.bar button{font:600 15px Arial,sans-serif;border:0;border-radius:8px;padding:12px 18px;flex:1;max-width:240px;color:var(--barfg);background:#3c4650}
+.bar button{font:600 14px Arial,sans-serif;border:0;border-radius:8px;padding:12px 6px;flex:1;max-width:240px;color:var(--barfg);background:#3c4650}
 .bar .main{background:var(--accent)}
+.fv{font-size:16px;color:#0b3d91;border-bottom:2px dotted #555;padding:3px 2px;flex:1;min-width:90px;min-height:1.5em;white-space:pre-wrap;word-break:break-word}
+.cb{display:inline-block;width:24px;height:24px;border:2px solid #1b1b1f;border-radius:2px;background:#fff;text-align:center;font:700 20px/20px Arial,sans-serif;color:#0b3d91}
 @media (max-width:480px){.sign{grid-template-columns:1fr}}
 @media print{
  @page{size:A4;margin:12mm}
@@ -119,8 +121,11 @@ canvas{width:100%;height:120px;border:1px dashed var(--dot);background:#fff;touc
 
 <div class="bar">
  <button type="button" id="reset">Nouvelle fiche</button>
+ <button type="button" id="open">Ouvrir un PDF</button>
  <button type="button" class="main" id="save">Enregistrer en PDF</button>
 </div>
+<input type="file" id="file" accept="application/pdf,.pdf" hidden>
+<script src="html2canvas.min.js"></script>
 
 <script>
 (function(){
@@ -165,12 +170,93 @@ canvas{width:100%;height:120px;border:1px dashed var(--dot);background:#fff;touc
  // exclusive pairs
  [["t_contrat","t_payante"],["s_ok","s_ko"]].forEach(function(p){p.forEach(function(a,k){$(a).addEventListener("change",function(){if($(a).checked){$(p[1-k]).checked=false;persist()}})})});
 
- // print: show the date as dd/mm/yyyy and name the file
+ // ---- PDF with the form data embedded (so the same PDF can be re-opened) ----
+ // PDF-START
+ var MARK="WTFiche";
+ function toHex(str){var b=new TextEncoder().encode(str),h="";for(var i=0;i<b.length;i++)h+=(b[i]<16?"0":"")+b[i].toString(16);return h}
+ function fromHex(h){var b=new Uint8Array(h.length/2);for(var i=0;i<b.length;i++)b[i]=parseInt(h.substr(i*2,2),16);return new TextDecoder().decode(b)}
+ function ascii(str){var b=new Uint8Array(str.length);for(var i=0;i<str.length;i++)b[i]=str.charCodeAt(i)&255;return b}
+ function buildPdf(jpeg,w,h,data,title){
+  var PW=595.28,PH=841.89,M=28,s=Math.min((PW-2*M)/w,(PH-2*M)/h),dw=w*s,dh=h*s,x=M,y=PH-M-dh;
+  var f=function(n){return n.toFixed(2)};
+  var content="q "+f(dw)+" 0 0 "+f(dh)+" "+f(x)+" "+f(y)+" cm /Im0 Do Q";
+  var parts=[],off=0,xref=[];
+  function add(b){parts.push(b);off+=b.length}
+  function obj(n,head,tail){xref[n]=off;add(ascii(n+" 0 obj\n"+head));if(tail){add(tail.body);add(ascii("\nendstream"))}else{}add(ascii("\nendobj\n"))}
+  add(ascii("%PDF-1.4\n%\xE2\xE3\xCF\xD3\n"));
+  obj(1,"<</Type/Catalog/Pages 2 0 R>>");
+  obj(2,"<</Type/Pages/Kids[3 0 R]/Count 1>>");
+  obj(3,"<</Type/Page/Parent 2 0 R/MediaBox[0 0 "+PW+" "+PH+"]/Resources<</XObject<</Im0 4 0 R>>>>/Contents 5 0 R>>");
+  obj(4,"<</Type/XObject/Subtype/Image/Width "+w+"/Height "+h+"/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode/Length "+jpeg.length+">>\nstream\n",{body:jpeg});
+  obj(5,"<</Length "+content.length+">>\nstream\n"+content,{body:ascii("")});
+  obj(6,"<</Title("+title.replace(/[^\w\- ]/g,"_")+")/Producer(Wonder Tech - Fiche d'intervention)/"+MARK+"<"+toHex(JSON.stringify(data))+">>>");
+  var xo=off,x="xref\n0 7\n0000000000 65535 f \n";
+  for(var i=1;i<=6;i++)x+=String(xref[i]).padStart(10,"0")+" 00000 n \n";
+  x+="trailer\n<</Size 7/Root 1 0 R/Info 6 0 R>>\nstartxref\n"+xo+"\n%%EOF\n";
+  add(ascii(x));
+  var out=new Uint8Array(off),p=0;parts.forEach(function(b){out.set(b,p);p+=b.length});return out;
+ }
+ function readPdf(buf){
+  var u=new Uint8Array(buf),s="",C=0x8000;
+  for(var i=0;i<u.length;i+=C)s+=String.fromCharCode.apply(null,u.subarray(i,i+C));
+  var m=new RegExp("/"+MARK+"\\s*<([0-9a-fA-F]+)>").exec(s);
+  if(!m)return null;
+  try{var o=JSON.parse(fromHex(m[1]));return o&&o.app==="wondertech-fiche"?o:null}catch(e){return null}
+ }
+ // PDF-END
+
+ function collect(){var o={app:"wondertech-fiche",v:1};ids.forEach(function(i){var e=$(i);o[i]=e.type==="checkbox"?e.checked:e.value});o.c1=pads.c1.data();o.c2=pads.c2.data();return o}
+ function apply(o){
+  ids.forEach(function(i){var e=$(i);if(o[i]===undefined)return;if(e.type==="checkbox")e.checked=!!o[i];else e.value=o[i]});
+  pads.c1.clear();pads.c2.clear();pads.c1.load(o.c1);pads.c2.load(o.c2);persist();
+ }
+ function hasContent(){return ids.some(function(i){var e=$(i);return i!=="date"&&(e.type==="checkbox"?e.checked:e.value.trim())})||pads.c1.data()||pads.c2.data()}
+ function fileName(){var n=$("num").value.trim(),c=$("client").value.trim();return "Fiche-intervention"+(n?"-"+n:"")+(c?"-"+c.replace(/[^\w\-]+/g,"_"):"")}
+
+ // snapshot of the form, laid out like the paper sheet
+ function capture(){
+  return html2canvas($("sheet"),{scale:2,backgroundColor:"#ffffff",windowWidth:820,onclone:function(d){
+   var s=d.getElementById("sheet");s.style.width="760px";s.style.maxWidth="760px";s.style.margin="0";s.style.borderRadius="0";
+   d.querySelectorAll(".sign button").forEach(function(b){b.remove()});
+   d.querySelectorAll("input[type=checkbox]").forEach(function(e){var c=d.createElement("span");c.className="cb";c.textContent=e.checked?"\u2713":"";e.parentNode.replaceChild(c,e)});
+   d.querySelectorAll("input[type=text],input[type=date],input[type=time],textarea").forEach(function(e){
+    var v=e.value;if(e.type==="date"&&v){var t=v.split("-");v=t[2]+"/"+t[1]+"/"+t[0]}
+    var div=d.createElement("div");div.className="fv";div.textContent=v;
+    var st=e.getAttribute("style");if(st)div.setAttribute("style",st);
+    if(e.tagName==="TEXTAREA"){div.style.width="100%";div.style.minHeight=(e.rows*1.8)+"em";div.style.lineHeight="1.8"}
+    e.parentNode.replaceChild(div,e);
+   });
+  }});
+ }
+ function download(bytes,name){
+  var a=document.createElement("a");a.href=URL.createObjectURL(new Blob([bytes],{type:"application/pdf"}));a.download=name;document.body.appendChild(a);a.click();
+  setTimeout(function(){URL.revokeObjectURL(a.href);a.remove()},4000);
+ }
  $("save").onclick=function(){
-  var old=document.title,n=$("num").value.trim(),c=$("client").value.trim();
-  document.title="Fiche-intervention"+(n?"-"+n:"")+(c?"-"+c.replace(/[^\w\-]+/g,"_"):"");
-  window.print();
-  setTimeout(function(){document.title=old},500);
+  var b=this,label=b.textContent;b.disabled=true;b.textContent="Création…";
+  if(document.activeElement&&document.activeElement.blur)document.activeElement.blur();
+  capture().then(function(cv){
+   var d=cv.toDataURL("image/jpeg",.92).split(",")[1],bin=atob(d),jpg=new Uint8Array(bin.length);
+   for(var i=0;i<bin.length;i++)jpg[i]=bin.charCodeAt(i);
+   var name=fileName();
+   download(buildPdf(jpg,cv.width,cv.height,collect(),name),name+".pdf");
+  }).catch(function(){
+   if(confirm("Impossible de créer le PDF. Utiliser l’impression à la place (ce PDF ne pourra pas être rouvert) ?"))window.print();
+  }).then(function(){b.disabled=false;b.textContent=label});
+ };
+
+ // re-open a PDF saved by this form
+ $("open").onclick=function(){$("file").click()};
+ $("file").onchange=function(){
+  var f=this.files[0];this.value="";if(!f)return;
+  var r=new FileReader();
+  r.onload=function(){
+   var o=readPdf(r.result);
+   if(!o){alert("Ce PDF n’a pas été créé avec « Enregistrer en PDF » de cette fiche, il ne peut pas être rouvert. Les prochains PDF enregistrés pourront l’être.");return}
+   if(hasContent()&&!confirm("Remplacer la fiche en cours par celle de ce PDF ?"))return;
+   apply(o);window.scrollTo(0,0);
+  };
+  r.readAsArrayBuffer(f);
  };
  $("reset").onclick=function(){
   if(!confirm("Effacer tous les champs et commencer une nouvelle fiche ?"))return;
